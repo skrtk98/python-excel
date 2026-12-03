@@ -57,6 +57,7 @@ def _cell_style(book, xf_index):
         horizontal=HORIZONTAL_POSITIONS.get(source_alignment.hor_align),
         vertical=VERTICAL_POSITIONS.get(source_alignment.vert_align),
         indent=source_alignment.indent_level,
+        wrap_text=bool(source_alignment.text_wrapped),
     )
 
     background = fill_xf.background
