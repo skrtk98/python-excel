@@ -6,7 +6,7 @@ from os import PathLike, fspath
 
 import xlrd
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.styles.numbers import is_timedelta_format
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
@@ -18,6 +18,13 @@ FILL_PATTERNS = (
     "darkTrellis", "lightHorizontal", "lightVertical", "lightDown",
     "lightUp", "lightGrid", "lightTrellis", "gray125", "gray0625",
 )
+HORIZONTAL_POSITIONS = dict(enumerate((
+    "general", "left", "center", "right", "fill", "justify",
+    "centerContinuous", "distributed",
+)))
+VERTICAL_POSITIONS = dict(enumerate((
+    "top", "center", "bottom", "justify", "distributed",
+)))
 
 
 def _argb(book, index, fallback):
@@ -27,40 +34,49 @@ def _argb(book, index, fallback):
     return "FF" + "".join(f"{channel:02X}" for channel in rgb)
 
 
-def _cell_colors(book, xf_index):
+def _cell_style(book, xf_index):
     xf = book.xf_list[xf_index]
     parent = book.xf_list[xf.parent_style_index] if not xf.is_style else None
 
     # An unset cell XF flag inherits the corresponding valid parent style.
     font_xf = xf
     fill_xf = xf
+    alignment_xf = xf
     if parent is not None and parent.is_style:
         if not xf._font_flag and not parent._font_flag:
             font_xf = parent
         if not xf._background_flag and not parent._background_flag:
             fill_xf = parent
+        if not xf._alignment_flag and not parent._alignment_flag:
+            alignment_xf = parent
 
     source_font = book.font_list[font_xf.font_index]
     font = Font(color=_argb(book, source_font.colour_index, "FF000000"))
+    source_alignment = alignment_xf.alignment
+    alignment = Alignment(
+        horizontal=HORIZONTAL_POSITIONS.get(source_alignment.hor_align),
+        vertical=VERTICAL_POSITIONS.get(source_alignment.vert_align),
+        indent=source_alignment.indent_level,
+    )
 
     background = fill_xf.background
     pattern = background.fill_pattern
     if not 0 < pattern < len(FILL_PATTERNS):
-        return font, PatternFill()
+        return font, PatternFill(), alignment
 
     foreground = _argb(book, background.pattern_colour_index, "FF000000")
     if pattern == 1:
-        return font, PatternFill(patternType="solid", fgColor=foreground)
+        return font, PatternFill(patternType="solid", fgColor=foreground), alignment
 
     background_color = _argb(book, background.background_colour_index, "FFFFFFFF")
     return font, PatternFill(
         patternType=FILL_PATTERNS[pattern],
         fgColor=foreground,
         bgColor=background_color,
-    )
+    ), alignment
 
 
-def _copy_dimensions(source, target, colors):
+def _copy_dimensions(source, target, style):
     default_height = source.default_row_height
     if default_height is not None:
         target.sheet_format.defaultRowHeight = default_height / 20
@@ -78,7 +94,7 @@ def _copy_dimensions(source, target, colors):
             dimension.height = row.height / 20
         dimension.hidden = bool(row.hidden)
         if row.has_default_xf_index:
-            dimension.font, dimension.fill = colors(row.xf_index)
+            dimension.font, dimension.fill, dimension.alignment = style(row.xf_index)
 
     # Scan the complete BIFF column range, including dimension-only columns.
     for col_index in range(256):
@@ -90,7 +106,7 @@ def _copy_dimensions(source, target, colors):
         dimension.width = width / 256
         dimension.hidden = width == 0 or (column is not None and bool(column.hidden))
         if column is not None and column.xf_index is not None and column.xf_index >= 0:
-            dimension.font, dimension.fill = colors(column.xf_index)
+            dimension.font, dimension.fill, dimension.alignment = style(column.xf_index)
 
 
 def _copy_value(cell, source, book, epoch, xf_index):
@@ -125,19 +141,19 @@ def xls_to_workbook(path: str | PathLike[str]) -> Workbook:
             workbook.remove(workbook.active)
 
         @cache
-        def colors(xf_index):
-            return _cell_colors(book, xf_index)
+        def style(xf_index):
+            return _cell_style(book, xf_index)
 
         for source in book.sheets():
             target = workbook.create_sheet(source.name)
-            _copy_dimensions(source, target, colors)
+            _copy_dimensions(source, target, style)
             for row_index in range(source.nrows):
                 for col_index, source_cell in enumerate(source.row(row_index)):
                     if source_cell.ctype == xlrd.XL_CELL_EMPTY:
                         continue
                     cell = target.cell(row=row_index + 1, column=col_index + 1)
                     xf_index = source_cell.xf_index
-                    cell.font, cell.fill = colors(xf_index)
+                    cell.font, cell.fill, cell.alignment = style(xf_index)
                     _copy_value(cell, source_cell, book, workbook.epoch, xf_index)
 
             # xlrd ranges are zero-based and end-exclusive. openpyxl uses
